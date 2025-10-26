@@ -45,41 +45,65 @@ load_dotenv(env_path)
 TELEGRAM_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
 
-# Configure the Gemini client
+# Configure Gemini
 genai.configure(api_key=GEMINI_API_KEY)
 model = genai.GenerativeModel('gemini-2.5-flash')
-chat = model.start_chat(history=[])
 
-# Define a command handler for the /start command
+# Store chat sessions per user
+user_chats = {}
+
+def get_user_chat(user_id):
+    """Get or create a chat session for a user"""
+    if user_id not in user_chats:
+        user_chats[user_id] = model.start_chat(history=[])
+    return user_chats[user_id]
+
+# Command handlers
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text('Hello! I am a bot powered by Google Gemini. Send me a message and I will try to answer intelligently!')
+    user_id = update.effective_user.id
+    # Start a fresh chat when user uses /start
+    user_chats[user_id] = model.start_chat(history=[])
+    await update.message.reply_text(
+        'Hello! I am a bot powered by Google Gemini. '
+        'I will remember our conversation! Send me a message and I will try to answer intelligently!'
+    )
 
-# Define a function to handle incoming text messages
+async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Clear conversation history for this user"""
+    user_id = update.effective_user.id
+    user_chats[user_id] = model.start_chat(history=[])
+    await update.message.reply_text("Conversation history cleared! Starting fresh.")
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
     user_message = update.message.text
     
-    # Send a "typing" action to show the bot is working
+    # Get the user's specific chat session
+    chat = get_user_chat(user_id)
+    
     await update.message.chat.send_action(action="typing")
     
     try:
-        # Get a response from the Gemini model
+        # Send message to Gemini with full history
         response = chat.send_message(user_message)
-        # Reply to the user with the Gemini-generated text
         await update.message.reply_text(response.text)
+        
+        # Optional: Print current history length for debugging
+        print(f"User {user_id} - History length: {len(chat.history)}")
+        
     except Exception as e:
         print(f"An error occurred: {e}")
         await update.message.reply_text("Sorry, I encountered an error processing your request.")
 
 def main() -> None:
-    # Create the Application and pass it your bot's token
     application = Application.builder().token(TELEGRAM_TOKEN).build()
 
-    # Register your handlers
+    # Register handlers
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("clear", clear))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    # Start the Bot
-    print("Bot is running...")
+    print("Bot is running with memory...")
     application.run_polling()
 
 if __name__ == '__main__':
