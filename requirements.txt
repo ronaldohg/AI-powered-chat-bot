@@ -1,8 +1,4 @@
-pandas-ta
-ccxt
-pandas
-pandas-ta
+python-telegram-bot
+google-generativeai
 python-dotenv
-requests
-numpy
-config
+telegram
