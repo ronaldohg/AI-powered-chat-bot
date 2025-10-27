@@ -47,17 +47,35 @@ GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
 
 # Configure Gemini
 genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel('gemini-pro')
+
+# Define your system instruction with character limit
+system_instruction = """
+You are a helpful and concise AI assistant in a Telegram chat. 
+Your responses must NEVER exceed 4000 characters.
+Be friendly but professional in your tone.
+"""
+
+# Initialize the model with system instruction
+model = genai.GenerativeModel(
+    model_name='gemini-2.5-flash',
+    system_instruction=system_instruction
+)
 
 # Store chat sessions per user and token tracking
 user_chats = {}
 token_usage = {}  # To track cumulative token usage per user
 
+
 def get_user_chat(user_id):
     """Get or create a chat session for a user"""
     if user_id not in user_chats:
         user_chats[user_id] = model.start_chat(history=[])
-        token_usage[user_id] = {"prompt_tokens": 0, "response_tokens": 0, "total_tokens": 0}
+        token_usage[user_id] = {
+            "prompt_tokens": 0, 
+            "response_tokens": 0, 
+            "total_tokens": 0,
+            "history_tokens": 0  # Add this line
+        }
     return user_chats[user_id]
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -102,35 +120,68 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.chat.send_action(action="typing")
     
     try:
-        # Count tokens for the user's message
-        prompt_count = model.count_tokens(user_message)
+        # Count tokens for different components
+        new_message_tokens = model.count_tokens(user_message)
+        
+        # Initialize history variables with default values
+        history_text = ""
+        history_tokens = type('Object', (), {'total_tokens': 0})()
+        full_prompt_tokens = new_message_tokens
+        
+        # Count tokens for the entire chat history (without new message)
+        if chat.history:
+            # Convert history to format that can be counted
+            history_text = ""
+            for content in chat.history:
+                # Extract text from each content part in history
+                for part in content.parts:
+                    history_text += part.text + " "
+            history_text = history_text.strip()
+            history_tokens = model.count_tokens(history_text) if history_text else type('Object', (), {'total_tokens': 0})()
         
         # Send message to Gemini with full history
         response = chat.send_message(user_message)
         
         # Count tokens for the response
-        response_count = model.count_tokens(response.text)
+        response_tokens = model.count_tokens(response.text)
+        
+        # Count tokens for the entire prompt (history + new message)
+        if chat.history and history_text:
+            full_prompt_text = history_text + " " + user_message
+            full_prompt_tokens = model.count_tokens(full_prompt_text)
+        else:
+            full_prompt_tokens = new_message_tokens
         
         # Update token usage statistics
-        token_usage[user_id]["prompt_tokens"] += prompt_count.total_tokens
-        token_usage[user_id]["response_tokens"] += response_count.total_tokens
-        token_usage[user_id]["total_tokens"] += (prompt_count.total_tokens + response_count.total_tokens)
+        token_usage[user_id]["prompt_tokens"] += full_prompt_tokens.total_tokens
+        token_usage[user_id]["response_tokens"] += response_tokens.total_tokens
+        token_usage[user_id]["total_tokens"] += (full_prompt_tokens.total_tokens + response_tokens.total_tokens)
+        token_usage[user_id]["history_tokens"] = history_tokens.total_tokens  # Current history size
         
         # Send the response to user
         await update.message.reply_text(response.text)
         
-        # Print detailed token information for debugging
-        print(f"\n=== Token Usage Debug ===")
+        # Print detailed token information for debugging with history breakdown
+        print(f"\n=== Token Usage Debug (with History Breakdown) ===")
         print(f"User ID: {user_id}")
         print(f"User message: '{user_message}'")
-        print(f"Prompt tokens: {prompt_count.total_tokens}")
-        print(f"Response: '{response.text}'")
-        print(f"Response tokens: {response_count.total_tokens}")
-        print(f"Current conversation tokens - Prompt: {token_usage[user_id]['prompt_tokens']}, "
+        print(f"New message tokens: {new_message_tokens.total_tokens}")
+        print(f"Chat history tokens: {history_tokens.total_tokens}")
+        print(f"Total prompt tokens (history + new): {full_prompt_tokens.total_tokens}")
+        print(f"Response: '{response.text[:100]}{'...' if len(response.text) > 100 else ''}'")
+        print(f"Response tokens: {response_tokens.total_tokens}")
+        print(f"Total tokens this turn: {full_prompt_tokens.total_tokens + response_tokens.total_tokens}")
+        print(f"Conversation history length: {len(chat.history)} messages")
+        print(f"Cumulative totals - Prompt: {token_usage[user_id]['prompt_tokens']}, "
               f"Response: {token_usage[user_id]['response_tokens']}, "
               f"Total: {token_usage[user_id]['total_tokens']}")
-        print(f"Conversation history length: {len(chat.history)} messages")
-        print("========================\n")
+        
+        # Calculate efficiency metrics
+        if full_prompt_tokens.total_tokens > 0:
+            history_percentage = (history_tokens.total_tokens / full_prompt_tokens.total_tokens) * 100
+            print(f"History represents {history_percentage:.1f}% of total prompt")
+        
+        print("=================================================\n")
         
     except Exception as e:
         print(f"An error occurred: {e}")
